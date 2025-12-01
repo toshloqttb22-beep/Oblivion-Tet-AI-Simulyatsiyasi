@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <meta charset="UTF-8">
+    <title>Oblivion Tet AI Simulyatsiyasi (Gemini bilan)</title>
+    <style>
+        body { margin: 0; font-family: Arial; background: #000; color: #fff; }
+        canvas { display: block; }
+        #controls { position: absolute; top: 10px; left: 10px; z-index: 100; }
+        #chat { position: absolute; bottom: 10px; left: 10px; right: 10px; z-index: 100; background: rgba(0,0,0,0.8); padding: 10px; border-radius: 10px; }
+        #chatMessages { height: 200px; overflow-y: scroll; margin-bottom: 10px; border: 1px solid #00ff00; padding: 10px; }
+        input, button { padding: 10px; margin: 5px; }
+        .message { margin: 5px 0; }
+        .user { color: #00ff00; }
+        .ai { color: #888; }
+    </style>
+</head>
+<body>
+    <div id="controls">
+        <button onclick="startVoice()">Ovoz Boshla</button>
+    </div>
+
+    <div id="chat">
+        <div id="chatMessages"></div>
+        <input type="text" id="chatInput" placeholder="Buyruq yoz: 50 dron chaqir yoki 3D Modellarni Yuklab Ol" style="width: 70%;">
+        <button onclick="sendChat()">Yubor</button>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+    <script>
+        // Gemini API sozlamalari — kalit qo'yildi!
+        const API_KEY = 'AIzaSyCR9vIiLwpmsiGiPv79f5uLpCMgq2aINio';
+        const API_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash-latest:generateContent?key=' + API_KEY;
+
+        // Sahna o'rnatish
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x000011); // Qorong'u kosmos
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+        camera.position.z = 50;
+
+        // Yorug'lik
+        const ambientLight = new THREE.AmbientLight(0x404040, 0.4);
+        scene.add(ambientLight);
+        const pointLight = new THREE.PointLight(0xffffff, 1);
+        pointLight.position.set(0, 0, 0);
+        scene.add(pointLight);
+
+        // Tet yuklash
+        let tet;
+        const loader = new THREE.GLTFLoader();
+        loader.load('assets/tet.gltf', (gltf) => {
+            tet = gltf.scene;
+            tet.scale.set(5, 5, 5);
+            scene.add(tet);
+        }, undefined, () => { // Fallback: shar
+            const geometry = new THREE.SphereGeometry(5, 32, 32);
+            const material = new THREE.MeshPhongMaterial({ color: 0x00ff00, shininess: 100 });
+            tet = new THREE.Mesh(geometry, material);
+            scene.add(tet);
+        });
+
+        // Dronlar
+        const MAX_DRONES = 50;
+        let drones = [];
+        let droneModel;
+        loader.load('assets/drone.gltf', (gltf) => {
+            droneModel = gltf.scene;
+            droneModel.scale.set(0.5, 0.5, 0.5);
+            initDrones();
+        }, undefined, () => { // Fallback: kub
+            droneModel = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshPhongMaterial({color: 0x888888}));
+            initDrones();
+        });
+
+        function initDrones() {
+            for (let i = 0; i < MAX_DRONES; i++) {
+                const clone = droneModel.clone();
+                clone.position.set(
+                    (Math.random() - 0.5) * 200,
+                    (Math.random() - 0.5) * 100,
+                    (Math.random() - 0.5) * 200
+                );
+                clone.userData = { id: i, targetPos: clone.position.clone(), speed: 0.05 };
+                scene.add(clone);
+                drones.push(clone);
+            }
+        }
+
+        // Ovoz tanish
+        let recognition;
+        function startVoice() {
+            if (!('webkitSpeechRecognition' in window)) { alert('Ovoz faqat Chrome/Firefoxda!'); return; }
+            recognition = new webkitSpeechRecognition();
+            recognition.continuous = false;
+            recognition.interimResults = false;
+            recognition.lang = 'uz-UZ';
+            recognition.onresult = (event) => {
+                const command = event.results[0][0].transcript.toLowerCase();
+                document.getElementById('chatInput').value = command;
+                sendChat();
+            };
+            recognition.onerror = () => alert('Ovoz xatosi!');
+            recognition.start();
+        }
+
+        // Chat yuborish va Gemini so'rovi
+        async function sendChat() {
+            const input = document.getElementById('chatInput');
+            const cmd = input.value.trim();
+            if (!cmd) return;
+            addMessage(cmd, 'user');
+            input.value = '';
+
+            try {
+                // System prompt'ni user message'ga qo'sh
+                const fullPrompt = `Sen Oblivion simulyatsiyasi uchun AI yordamchisiz. Buyruqlarni bajar: dronlarni boshqar, 3D modellarni yukla (linklar ber), kod generatsiya qil. Javob qisqa bo'lsin va agar harakat kerak bo'lsa, JSON formatda: {"action": "move_drone", "id": 10, "pos": [0,0,0]} yoki {"action": "download_model", "url": "https://example.com/drone.gltf"}. Foydalanuvchi buyruqi: ${cmd}`;
+
+                const response = await fetch(API_URL, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        contents: [{ parts: [{ text: fullPrompt }] }]
+                    })
+                });
+                const data = await response.json();
+                if (data.candidates && data.candidates[0]) {
+                    const aiReply = data.candidates[0].content.parts[0].text;
+                    addMessage(aiReply, 'ai');
+
+                    // Javobni parse qil va bajar
+                    try {
+                        const actionMatch = aiReply.match(/\{.*\}/s);
+                        if (actionMatch) {
+                            const action = JSON.parse(actionMatch[0]);
+                            if (action.action === 'move_drone') {
+                                const id = action.id || 0;
+                                if (drones[id]) {
+                                    drones[id].userData.targetPos.set(...(action.pos || [0,0,0]));
+                                }
+                            } else if (action.action === 'download_model') {
+                                downloadModel(action.url || 'https://sketchfab.com/3d-models/oblivion-the-guardian-drone-9a9f9dc9aa1f48678422d75b23e49edb');
+                            }
+                        }
+                    } catch (e) { /* Oddiy matn bo'lsa, OK */ }
+                } else {
+                    addMessage('Gemini xatosi: ' + (data.error?.message || 'Noma\'lum xato'), 'ai');
+                }
+            } catch (error) {
+                addMessage('API xatosi: Kalit yoki internetni tekshiring.', 'ai');
+            }
+        }
+
+        // Modellarni yuklab olish
+        async function downloadModel(url) {
+            try {
+                const response = await fetch(url);
+                const blob = await response.blob();
+                const link = document.createElement('a');
+                link.href = URL.createObjectURL(blob);
+                link.download = 'model.gltf';
+                link.click();
+                addMessage(`Model yuklandi: ${url}`, 'ai');
+            } catch (e) {
+                addMessage('Yuklash xatosi: ' + e.message, 'ai');
+            }
+        }
+
+        // Chat xabarlarini qo'shish
+        function addMessage(text, sender) {
+            const messages = document.getElementById('chatMessages');
+            const div = document.createElement('div');
+            div.className = `message ${sender}`;
+            div.textContent = `${sender === 'user' ? 'Sen: ' : 'AI: '}${text}`;
+            messages.appendChild(div);
+            messages.scrollTop = messages.scrollHeight;
+        }
+
+        // Animatsiya
+        function animate() {
+            requestAnimationFrame(animate);
+            if (tet) tet.rotation.y += 0.005;
+
+            drones.forEach(drone => {
+                const dir = drone.userData.targetPos.clone().sub(drone.position);
+                if (dir.length() > 1) {
+                    drone.position.add(dir.normalize().multiplyScalar(drone.userData.speed));
+                    drone.lookAt(drone.userData.targetPos);
+                } else {
+                    drone.rotation.y += 0.01;
+                }
+            });
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        // Enter bosganda yuborish
+        document.getElementById('chatInput').addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') sendChat();
+        });
+
+        // Resize
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
